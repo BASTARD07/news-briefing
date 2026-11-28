@@ -141,7 +141,7 @@
 
   let pending = null;
   function apply(fresh) {
-    audio.pause(); audio.removeAttribute("src");
+    audio.pause(); audio.removeAttribute("src"); clearRetry();
     data = fresh; pending = null; qi = -1; done.clear(); failed.clear();
     buildQueue(); setIdle(); render();
   }
@@ -264,8 +264,15 @@
     }
   }
 
+  // Publisher audio sits behind several tracking redirects and often fails
+  // transiently; retry a few times (resuming where it broke off) before skipping.
+  const MAX_RETRIES = 3;
+  let retries = 0, retryTimer = null, resumeAt = 0;
+  function clearRetry() { clearTimeout(retryTimer); retryTimer = null; retries = 0; resumeAt = 0; }
+
   function startItem(play = true) {
     const q = queue[qi]; if (!q) return;
+    clearRetry();
     audio.src = q.src;
     audio.playbackRate = speed;
     showNow(); render();
@@ -328,11 +335,32 @@
   audio.addEventListener("pause", () => setPlaying(false));
   audio.addEventListener("ended", advance);
   audio.addEventListener("error", () => {
-    const q = queue[qi]; if (!q) return;
+    const q = queue[qi]; if (!q || !audio.getAttribute("src") || retryTimer) return;
+    if (retries < MAX_RETRIES) {
+      retries++;
+      if (audio.currentTime > 0) resumeAt = audio.currentTime;
+      const item = q, n = retries;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (queue[qi] !== item) return;        // user moved on meanwhile
+        audio.src = item.src;
+        audio.playbackRate = speed;
+        audio.play().catch(() => {});
+      }, 600 * n);
+      return;
+    }
     if (q.kind === "news") failed.add(q.seg);
     advance();
   });
-  audio.addEventListener("loadedmetadata", () => { audio.playbackRate = speed; });
+  audio.addEventListener("playing", () => {
+    retries = 0;
+    const q = queue[qi];
+    if (q && q.kind === "news" && failed.delete(q.seg)) render();
+  });
+  audio.addEventListener("loadedmetadata", () => {
+    audio.playbackRate = speed;
+    if (resumeAt) { try { audio.currentTime = resumeAt; } catch {} resumeAt = 0; }
+  });
   audio.addEventListener("timeupdate", () => {
     const q = queue[qi];
     if (!q) return;
